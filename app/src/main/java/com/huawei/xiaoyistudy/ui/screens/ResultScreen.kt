@@ -425,3 +425,4 @@ fun SuggestionButton(
         Text(text, color = color, fontWeight = FontWeight.Bold, fontSize = 13.sp)
     }
 }
+
