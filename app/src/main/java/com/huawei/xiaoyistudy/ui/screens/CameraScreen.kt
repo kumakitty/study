@@ -24,14 +24,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import com.huawei.xiaoyistudy.util.Logger
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberPermissionState
+import com.huawei.xiaoyistudy.util.Logger
+import android.graphics.Bitmap
 import java.io.File
 
 @OptIn(ExperimentalPermissionsApi::class)
@@ -99,15 +100,9 @@ fun CameraView(
             val preview = Preview.Builder().build().also {
                 it.setSurfaceProvider(previewView.surfaceProvider)
             }
-
             try {
                 cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(
-                    lifecycleOwner,
-                    cameraSelector,
-                    preview,
-                    imageCapture
-                )
+                cameraProvider.bindToLifecycle(lifecycleOwner, cameraSelector, preview, imageCapture)
             } catch (e: Exception) {
                 Logger.e("CameraView", "Binding failed", e)
             }
@@ -119,6 +114,20 @@ fun CameraView(
             factory = { previewView },
             modifier = Modifier.fillMaxSize()
         )
+
+        // Hint overlay
+        Box(modifier = Modifier.fillMaxSize()) {
+            Text(
+                text = "拍照后可手动圈选题目区域",
+                color = Color.White,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset(y = 100.dp)
+                    .background(Color(0x80000000), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+        }
 
         // Overlay UI
         Column(
@@ -154,7 +163,7 @@ fun CameraView(
                         style = MaterialTheme.typography.bodyLarge
                     )
                 }
-                
+
                 Spacer(modifier = Modifier.height(48.dp))
 
                 Row(
@@ -171,6 +180,7 @@ fun CameraView(
                         )
                     }
 
+                    // Shutter button
                     Box(
                         modifier = Modifier
                             .size(80.dp)
@@ -181,13 +191,16 @@ fun CameraView(
                                     context.cacheDir,
                                     "capture_${System.currentTimeMillis()}.jpg"
                                 )
-                                val outputOptions = ImageCapture.OutputFileOptions.Builder(outputFile).build()
+                                val outputOptions =
+                                    ImageCapture.OutputFileOptions.Builder(outputFile).build()
                                 imageCapture.takePicture(
                                     outputOptions,
                                     ContextCompat.getMainExecutor(context),
                                     object : ImageCapture.OnImageSavedCallback {
-                                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                            val savedUri = outputFileResults.savedUri ?: Uri.fromFile(outputFile)
+                                        override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                                            val savedUri = result.savedUri
+                                                ?: Uri.fromFile(outputFile)
+                                            // Forward the full image to CropSelectionScreen
                                             onImageCaptured(savedUri.toString())
                                         }
 
@@ -211,9 +224,52 @@ fun CameraView(
 
                     Spacer(modifier = Modifier.size(32.dp))
                 }
-                
+
                 Spacer(modifier = Modifier.height(40.dp))
             }
         }
+    }
+}
+
+/**
+ * Converts a bitmap to grayscale and stretches its contrast range.
+ * Shared with [CropSelectionScreen] for OCR pre-processing.
+ */
+fun preprocessImageForOCR(bitmap: Bitmap): Bitmap {
+    return try {
+        val gray = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(gray)
+        val paint = android.graphics.Paint().apply {
+            colorFilter = android.graphics.ColorMatrixColorFilter(
+                android.graphics.ColorMatrix().apply { setSaturation(0f) }
+            )
+        }
+        canvas.drawBitmap(bitmap, 0f, 0f, paint)
+
+        val pixels = IntArray(gray.width * gray.height)
+        gray.getPixels(pixels, 0, gray.width, 0, 0, gray.width, gray.height)
+
+        var minPixel = 255
+        var maxPixel = 0
+        for (pixel in pixels) {
+            val v = android.graphics.Color.red(pixel)
+            if (v < minPixel) minPixel = v
+            if (v > maxPixel) maxPixel = v
+        }
+
+        if (maxPixel > minPixel) {
+            val range = maxPixel - minPixel
+            for (i in pixels.indices) {
+                val old = android.graphics.Color.red(pixels[i])
+                val stretched = ((old - minPixel) * 255 / range).coerceIn(0, 255)
+                pixels[i] = android.graphics.Color.rgb(stretched, stretched, stretched)
+            }
+            gray.setPixels(pixels, 0, gray.width, 0, 0, gray.width, gray.height)
+        }
+
+        gray
+    } catch (e: Exception) {
+        Logger.e("CameraView", "Image preprocessing failed, returning original", e)
+        bitmap
     }
 }

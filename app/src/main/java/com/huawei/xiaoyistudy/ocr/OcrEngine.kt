@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import androidx.core.net.toUri
+import com.baidu.paddle.lite.demo.ocr.Predictor
 import com.baidu.paddle.lite.demo.ocr.XiaoyiOcrPredictor
 import com.huawei.xiaoyistudy.config.AppConfig
 import com.huawei.xiaoyistudy.util.Logger
@@ -32,7 +33,8 @@ object OcrEngine {
     private const val CPU_THREADS = 4
     private const val CPU_MODE    = "LITE_POWER_HIGH"
     private const val DET_LONG_SIZE = 960
-    private const val SCORE_THRESHOLD = 0.1f
+    // Increased score threshold from 0.1 to 0.3 for better character confidence filtering
+    private const val SCORE_THRESHOLD = 0.3f
 
     @Volatile private var predictor: XiaoyiOcrPredictor? = null
     @Volatile private var initError: String? = null
@@ -86,6 +88,38 @@ object OcrEngine {
         }
     }
 
+    /**
+     * Recognize text in an already-decoded [bitmap].
+     * Useful for testing where the image is loaded from assets directly.
+     */
+    suspend fun recognizeBitmap(context: Context, bitmap: Bitmap): String =
+        withContext(Dispatchers.IO) {
+            if (predictor?.isLoaded != true) init(context)
+            val p = predictor ?: throw IllegalStateException(
+                "PaddleOCR not initialized: ${initError ?: "unknown"}"
+            )
+            val ready = ensureRgb8888(scaleBitmap(bitmap))
+            val text = p.recognizeText(ready)
+            if (text.isBlank()) throw IllegalStateException("OCR returned empty result")
+            text
+        }
+
+    /**
+     * Recognize text from [bitmap] without downscaling.
+     * Intended for instrumentation tests where source images may be very wide.
+     */
+    suspend fun recognizeBitmapRaw(context: Context, bitmap: Bitmap): String =
+        withContext(Dispatchers.IO) {
+            if (predictor?.isLoaded != true) init(context)
+            val p = predictor ?: throw IllegalStateException(
+                "PaddleOCR not initialized: ${initError ?: "unknown"}"
+            )
+            val ready = ensureRgb8888(bitmap)
+            val text = p.recognizeText(ready)
+            if (text.isBlank()) throw IllegalStateException("OCR returned empty result")
+            text
+        }
+
     /** Recognize text in [imageUri]. Initializes the engine if needed. */
     suspend fun recognizeUri(context: Context, imageUri: String): String =
         withContext(Dispatchers.IO) {
@@ -99,6 +133,16 @@ object OcrEngine {
             val bitmap = loadBitmap(context, imageUri)
                 ?: throw IllegalStateException("Cannot load image: $imageUri")
             val text = p.recognizeText(bitmap)
+
+            if (AppConfig.ENABLE_QUESTION_DETECTOR_HOOK) {
+                runCatching {
+                    val questionRects = QuestionDetector(context.applicationContext).detect(bitmap)
+                    Logger.i(TAG, "QuestionDetector found ${questionRects.size} boxes")
+                }.onFailure { hookErr ->
+                    Logger.w(TAG, "QuestionDetector hook failed (${hookErr.message})")
+                }
+            }
+
             if (text.isBlank()) throw IllegalStateException("OCR returned empty result")
             text
         }
@@ -108,6 +152,9 @@ object OcrEngine {
         predictor?.releaseModel()
         predictor = null
     }
+
+    /** Expose predictor as base type for advanced consumers that need structured OCR boxes. */
+    fun getPredictor(): Predictor? = predictor
 
     // ── helpers ──────────────────────────────────────────────────────────────
 

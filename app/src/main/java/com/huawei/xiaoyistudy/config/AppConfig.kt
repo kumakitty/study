@@ -17,6 +17,9 @@ object ApiConfig {
     const val INITIAL_RETRY_DELAY_MS = 500L
     const val MAX_RETRY_DELAY_MS = 10000L
     const val RETRY_BACKOFF_MULTIPLIER = 2.0
+
+    // Network debug logging switch for Retrofit/OkHttp.
+    const val ENABLE_HTTP_LOGGING = true
 }
 
 /**
@@ -28,6 +31,9 @@ object AppConfig {
     const val MAX_IMAGE_WIDTH = 1080
     const val MAX_IMAGE_HEIGHT = 1920
     const val IMAGE_COMPRESSION_QUALITY = 85
+
+    // OCR 扩展开关：默认关闭，避免影响主识别流程。
+    const val ENABLE_QUESTION_DETECTOR_HOOK = false
     
     // 分页配置
     const val DEFAULT_PAGE_SIZE = 20

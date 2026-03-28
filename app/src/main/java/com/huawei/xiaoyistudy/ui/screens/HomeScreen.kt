@@ -136,7 +136,12 @@ fun HomeScreen(
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 items(tools) { tool ->
-                    ToolCard(tool)
+                    ToolCard(
+                        tool = tool,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                    )
                 }
             }
         }
@@ -212,12 +217,15 @@ data class ToolItem(
 )
 
 @Composable
-fun ToolCard(tool: ToolItem) {
+fun ToolCard(
+    tool: ToolItem,
+    modifier: Modifier = Modifier
+) {
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = Color.White,
         shadowElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth().clickable { tool.onClick() }
+        modifier = modifier.clickable { tool.onClick() }
     ) {
         Row(
             modifier = Modifier

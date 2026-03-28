@@ -132,10 +132,40 @@ fun MainScreen() {
                 CameraScreen(
                     mode = mode,
                     onImageCaptured = { path ->
+                        // Navigate to manual crop selection before OCR
                         val encodedImageUri = Uri.encode(path)
-                        navController.navigate("result/$mode?imageUri=$encodedImageUri")
+                        navController.navigate("crop_selection/$mode?imageUri=$encodedImageUri")
                     },
                     onClose = { navController.popBackStack() }
+                )
+            }
+
+            // Crop Selection Screen (manual region selection)
+            composable(
+                route = "crop_selection/{mode}?imageUri={imageUri}",
+                arguments = listOf(
+                    navArgument("mode") { type = NavType.StringType },
+                    navArgument("imageUri") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = ""
+                    }
+                )
+            ) { backStackEntry ->
+                val mode = backStackEntry.arguments?.getString("mode") ?: "Q&A"
+                val imageUri = backStackEntry.arguments?.getString("imageUri").orEmpty()
+                CropSelectionScreen(
+                    mode = mode,
+                    imageUri = imageUri,
+                    onCropConfirmed = { croppedUri ->
+                        val encodedUri = Uri.encode(croppedUri)
+                        navController.navigate("result/$mode?imageUri=$encodedUri") {
+                            // Remove the crop_selection screen from the back-stack so
+                            // Back from result goes straight to Home (not back to crop view)
+                            popUpTo("crop_selection/$mode?imageUri=$imageUri") { inclusive = true }
+                        }
+                    },
+                    onBack = { navController.popBackStack() }
                 )
             }
 

@@ -1,5 +1,6 @@
 import java.net.URI
 import java.security.MessageDigest
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -32,6 +33,22 @@ val ocrArchives = listOf(
         "src/main/assets/labels"
     )
 )
+
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun readLocalProp(name: String, default: String = ""): String {
+    return localProps.getProperty(name)?.trim()?.takeIf { it.isNotEmpty() } ?: default
+}
+
+fun quoteForBuildConfig(value: String): String {
+    val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+    return "\"$escaped\""
+}
 
 tasks.register("downloadOcrDeps") {
     group = "paddle_ocr"
@@ -112,6 +129,17 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        buildConfigField(
+            "String",
+            "DEEPSEEK_API_URL",
+            quoteForBuildConfig(readLocalProp("DEEPSEEK_API_URL", "https://api.deepseek.com/v1/chat/completions"))
+        )
+        buildConfigField(
+            "String",
+            "DEEPSEEK_API_KEY",
+            quoteForBuildConfig(readLocalProp("DEEPSEEK_API_KEY", ""))
+        )
+
         // Native build flags for PaddleOCR
         externalNativeBuild {
             cmake {
@@ -130,6 +158,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            buildConfigField("Boolean", "ENABLE_HTTP_LOGGING", "false")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -137,6 +166,7 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            buildConfigField("Boolean", "ENABLE_HTTP_LOGGING", "true")
         }
     }
 
@@ -146,6 +176,7 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 
@@ -158,6 +189,8 @@ android {
 
 }
 
+// [AGP 8.2+ 兼容性] 确保未使用 kotlin.sourceSets，仅用 android.sourceSets（无需更改，已符合要求）
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -168,6 +201,8 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
+    debugImplementation(libs.androidx.compose.ui.tooling) // Added to fix ClassNotFoundException: ComposeViewAdapter in Preview
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
@@ -198,4 +233,13 @@ dependencies {
     // Paging
     implementation(libs.androidx.paging.runtime)
     implementation(libs.androidx.paging.compose)
+    // Room annotation processor for KSP
+    ksp(libs.androidx.room.compiler)
+    testImplementation(libs.junit)
+    // Instrumented tests
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.runner)
+    androidTestImplementation(libs.androidx.core)
+    androidTestImplementation(libs.kotlinx.coroutines.test)
 }

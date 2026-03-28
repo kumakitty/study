@@ -31,12 +31,15 @@ interface ApiService {
             val logger = HttpLoggingInterceptor { message ->
                 Logger.d("OkHttp", message)
             }.apply {
-                level = HttpLoggingInterceptor.Level.BODY
+                level = if (ApiConfig.ENABLE_HTTP_LOGGING) {
+                    HttpLoggingInterceptor.Level.BODY
+                } else {
+                    HttpLoggingInterceptor.Level.NONE
+                }
             }
 
             val client = OkHttpClient.Builder()
                 .addInterceptor(logger)
-                .addNetworkInterceptor(logger)
                 .connectTimeout(ApiConfig.CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .readTimeout(ApiConfig.READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .writeTimeout(ApiConfig.WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS)

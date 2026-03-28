@@ -12,6 +12,7 @@ import android.util.Log;
 import java.io.File;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Vector;
@@ -36,6 +37,7 @@ public class Predictor {
     protected Bitmap inputImage = null;
     protected Bitmap outputImage = null;
     protected volatile String outputResult = "";
+    protected volatile List<OcrResultModel> lastResults = new ArrayList<>();
     protected float postprocessTime = 0;
 
 
@@ -110,6 +112,7 @@ public class Predictor {
             paddlePredictor.destory();
             paddlePredictor = null;
         }
+        lastResults = new ArrayList<>();
         isLoaded = false;
         cpuThreadNum = 1;
         cpuPowerMode = "LITE_POWER_HIGH";
@@ -144,6 +147,7 @@ public class Predictor {
 
     public boolean runModel(int run_det, int run_cls, int run_rec) {
         if (inputImage == null || !isLoaded()) {
+            lastResults = new ArrayList<>();
             return false;
         }
 
@@ -158,7 +162,12 @@ public class Predictor {
         Date end = new Date();
         inferenceTime = (end.getTime() - start.getTime()) / (float) inferIterNum;
 
+        if (results == null) {
+            lastResults = new ArrayList<>();
+            return false;
+        }
         results = postprocess(results);
+        lastResults = new ArrayList<>(results);
         Log.i(TAG, "[stat] Inference Time: " + inferenceTime + " ;Box Size " + results.size());
         drawResults(results);
 
@@ -199,6 +208,10 @@ public class Predictor {
 
     public String outputResult() {
         return outputResult;
+    }
+
+    public List<OcrResultModel> getLastResults() {
+        return Collections.unmodifiableList(new ArrayList<>(lastResults));
     }
 
     public float postprocessTime() {
