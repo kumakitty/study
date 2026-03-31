@@ -32,8 +32,8 @@ class PhotoQaViewModel(application: Application) : AndroidViewModel(application)
             runCatching {
                 var ocrText = ""
 
-                // ── Step 1: Local PaddleOCR ──────────────────────────────────
-                repository.recognizeWithPaddle(appContext, imageUri).collect { text ->
+                // ── Step 1: OCR (Aliyun primary, Paddle fallback) ────────────
+                repository.recognizeText(appContext, imageUri).collect { text ->
                     ocrText = text
                     _uiState.update {
                         it.copy(isRecognizing = false, ocrText = text, isStreaming = true)

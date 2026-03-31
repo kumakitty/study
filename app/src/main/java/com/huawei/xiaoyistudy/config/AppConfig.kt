@@ -35,6 +35,11 @@ object AppConfig {
     // OCR 扩展开关：默认关闭，避免影响主识别流程。
     const val ENABLE_QUESTION_DETECTOR_HOOK = false
     
+    // 强制仅使用 Aliyun OCR，不允许 Paddle 回退
+    // 设置为 true 时，OCR 失败不会回退到本地 Paddle，而是直接抛出异常
+    // 这样可以避免本地识别误判的问题
+    const val FORCE_ALIYUN_ONLY = true
+    
     // 分页配置
     const val DEFAULT_PAGE_SIZE = 20
     const val PREFETCH_DISTANCE = 10

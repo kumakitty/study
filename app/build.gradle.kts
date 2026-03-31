@@ -139,6 +139,21 @@ android {
             "DEEPSEEK_API_KEY",
             quoteForBuildConfig(readLocalProp("DEEPSEEK_API_KEY", ""))
         )
+        buildConfigField(
+            "String",
+            "ALIYUN_ACCESS_KEY_ID",
+            quoteForBuildConfig(readLocalProp("ALIYUN_ACCESS_KEY_ID", ""))
+        )
+        buildConfigField(
+            "String",
+            "ALIYUN_ACCESS_KEY_SECRET",
+            quoteForBuildConfig(readLocalProp("ALIYUN_ACCESS_KEY_SECRET", ""))
+        )
+        buildConfigField(
+            "String",
+            "ALIYUN_OCR_ENDPOINT",
+            quoteForBuildConfig(readLocalProp("ALIYUN_OCR_ENDPOINT", "ocr-api.cn-hangzhou.aliyuncs.com"))
+        )
 
         // Native build flags for PaddleOCR
         externalNativeBuild {
@@ -233,6 +248,7 @@ dependencies {
     // Paging
     implementation(libs.androidx.paging.runtime)
     implementation(libs.androidx.paging.compose)
+    implementation(libs.aliyun.ocr.api)
     // Room annotation processor for KSP
     ksp(libs.androidx.room.compiler)
     testImplementation(libs.junit)

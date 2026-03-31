@@ -3,6 +3,8 @@ package com.huawei.xiaoyistudy.data.repository
 import android.content.Context
 import com.huawei.xiaoyistudy.BuildConfig
 import com.huawei.xiaoyistudy.config.ApiConfig
+import com.huawei.xiaoyistudy.config.AppConfig
+import com.huawei.xiaoyistudy.ocr.AliyunOcrService
 import com.huawei.xiaoyistudy.ocr.OcrEngine
 import com.huawei.xiaoyistudy.util.Logger
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +23,7 @@ import java.util.concurrent.TimeUnit
 class PhotoQaRepository(
     private val deepSeekApiUrl: String = BuildConfig.DEEPSEEK_API_URL,
     private val deepSeekApiKey: String = BuildConfig.DEEPSEEK_API_KEY,
+    private val aliyunOcrService: AliyunOcrService = AliyunOcrService(),
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(ApiConfig.CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .readTimeout(ApiConfig.READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -33,25 +36,35 @@ class PhotoQaRepository(
     }
 
     /**
-     * Run PaddleOCR locally on [imageUri].
-     * Falls back to the cloud OCR endpoint when the local engine is not ready.
+     * OCR entrypoint for photo QA.
+     * Uses Aliyun OCR first, then falls back to local PaddleOCR when cloud OCR fails
+     * (unless FORCE_ALIYUN_ONLY is enabled).
      */
-    fun recognizeWithPaddle(context: Context, imageUri: String): Flow<String> = flow {
-        val text = runCatching {
-            OcrEngine.recognizeUri(context, imageUri)
-        }.getOrElse { localErr ->
-            Logger.w(TAG, "Local OCR failed (${localErr.message}), trying cloud fallback")
-            recognizeViaCloud(imageUri)
+    fun recognizeText(context: Context, imageUri: String): Flow<String> = flow {
+        val text = try {
+            Logger.i(TAG, "OCR source=Aliyun (primary)")
+            recognizeViaCloud(context, imageUri)
+        } catch (cloudErr: Throwable) {
+            if (AppConfig.FORCE_ALIYUN_ONLY) {
+                Logger.e(TAG, "Aliyun OCR failed and FORCE_ALIYUN_ONLY is enabled, no fallback allowed")
+                throw cloudErr  // Propagate error without fallback
+            } else {
+                Logger.w(TAG, "Aliyun OCR failed (${cloudErr.message}), fallback to PaddleOCR")
+                OcrEngine.recognizeUri(context, imageUri)
+            }
         }
         emit(text)
     }.flowOn(Dispatchers.IO)
 
-    /** Cloud OCR fallback (original implementation). */
-    private fun recognizeViaCloud(imageUri: String): String {
-        // This path is only reached when the native engine is unavailable.
-        // Return a placeholder so the UI doesn't stall; replace with a real
-        // cloud OCR call if you have one available.
-        throw IllegalStateException("Local OCR unavailable and no cloud OCR configured. imageUri=$imageUri")
+    @Deprecated("Use recognizeText()")
+    fun recognizeWithPaddle(context: Context, imageUri: String): Flow<String> =
+        recognizeText(context, imageUri)
+
+    /** Cloud OCR fallback using Aliyun OCR SDK. */
+    private suspend fun recognizeViaCloud(context: Context, imageUri: String): String {
+        return withContext(Dispatchers.IO) {
+            aliyunOcrService.recognizeUri(context, imageUri)
+        }
     }
 
     fun streamSolve(questionText: String): Flow<String> = flow {
