@@ -1,27 +1,38 @@
-package com.huawei.xiaoyistudy.ui.screens
-
+﻿package com.huawei.xiaoyistudy.ui.screens
+import android.annotation.SuppressLint
 import android.view.MotionEvent
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import org.json.JSONObject
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.rememberAsyncImagePainter
 import com.huawei.xiaoyistudy.ui.theme.PrimaryBlue
+import com.huawei.xiaoyistudy.ui.viewmodel.FollowUpEntry
 import com.huawei.xiaoyistudy.ui.viewmodel.PhotoQaViewModel
-
+import org.json.JSONObject
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ResultScreen(
@@ -42,10 +53,8 @@ fun ResultScreen(
             qaViewModel = qaViewModel,
             onResultAnalyzed = onResultAnalyzed
         )
-        return
     }
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QaResultScreen(
@@ -58,465 +67,498 @@ private fun QaResultScreen(
 ) {
     val state by qaViewModel.uiState.collectAsState()
     val isHistoryMode = historyResult.isNotBlank()
-    val snackbarHostState = remember { SnackbarHostState() }
     var followUpQuestion by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    var showFullImage by remember { mutableStateOf(false) }
 
     LaunchedEffect(imageUri, historyResult) {
         if (!isHistoryMode) {
             qaViewModel.analyzeImage(imageUri, onResultAnalyzed)
         }
     }
-
+    // 智能滚动逻辑：
+    // 1. 初次解析流式输出时（没有追问），滚动到 MainAnswerCard 顶部使其可见
+    // 2. 有追问时，滚动到最新的追问条目
+    LaunchedEffect(state.answer.length, state.followUps.size) {
+        if (state.followUps.isNotEmpty()) {
+            // 优先滚动到最后一个追问（包括正在流式输入的部分）
+            listState.animateScrollToItem(listState.layoutInfo.totalItemsCount - 1)
+        } else if (state.answer.isNotBlank() && state.isStreaming) {
+            // 初次解析正在流式输出，保持 MainAnswerCard 在顶部可见
+            listState.animateScrollToItem(0)
+        }
+    }
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("拍题答疑") },
+                title = { Text("拍题答疑", fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                     }
                 }
             )
-        },
-        content = { innerPadding ->
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            CompactInfoCard(
+                imageUri = imageUri,
+                ocrText = when {
+                    isHistoryMode           -> historyTitle.ifBlank { "历史记录" }
+                    state.isRecognizing     -> "正在识别题目..."
+                    state.ocrText.isBlank() -> "暂无识别内容"
+                    else                    -> state.ocrText
+                },
+                onImageClick = { if (imageUri.isNotBlank()) showFullImage = true },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
             LazyColumn(
+                state = listState,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(16.dp)
+                    .weight(1f)
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                // 底部留足够的空间以避免被 FollowUpInputBar 遮挡
+                // FollowUpInputBar 约 60-70dp，再加安全边距
+                contentPadding = PaddingValues(bottom = 90.dp)
             ) {
                 item {
-                    // 原图标题
-                    Text("原图", fontWeight = FontWeight.Bold, color = PrimaryBlue, fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(4.dp))
-                }
-                
-                item {
-                    // 原图展示 - 进一步缩小尺寸
-                    if (imageUri.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(2.8f)
-                        ) {
-                            androidx.compose.foundation.Image(
-                                painter = coil.compose.rememberAsyncImagePainter(model = imageUri),
-                                contentDescription = "原图",
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
+                    val displayContent = when {
+                        isHistoryMode             -> historyResult
+                        state.answer.isNotBlank() -> state.answer
+                        else                      -> ""
                     }
+                    MainAnswerCard(
+                        content = displayContent,
+                        isStreaming = state.isStreaming && state.followUps.isEmpty(),
+                        isRecognizing = state.isRecognizing
+                    )
                 }
-
-                item {
-                    // OCR 识别结果
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFFF5F7FF),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text("识别结果", fontWeight = FontWeight.Bold, color = PrimaryBlue, fontSize = 12.sp)
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = when {
-                                    isHistoryMode -> historyTitle.ifBlank { "历史记录" }
-                                    state.isRecognizing -> "正在识别题目，请稍候..."
-                                    state.ocrText.isBlank() -> "暂无识别内容"
-                                    else -> state.ocrText
-                                },
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
+                items(state.followUps, key = { it.id }) { entry ->
+                    FollowUpExchange(entry = entry)
                 }
-
-                item {
-                    // AI解析流式输出 - 使用 WebView + MathJax 渲染 LaTeX
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.White,
-                        shadowElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            val sectionTitle = "解析结果"
-                            Text(sectionTitle, fontWeight = FontWeight.Bold)
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            val displayContent = when {
-                                isHistoryMode -> historyResult
-                                state.answer.isNotBlank() -> state.answer
-                                else -> ""
-                            }
-
-                            if (displayContent.isNotBlank()) {
-                                // 使用 WebView 渲染含 LaTeX 的内容（通过 MathJax）
-                                AndroidView(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(420.dp),
-                                    factory = { context ->
-                                        WebView(context).apply {
-                                            settings.javaScriptEnabled = true
-                                            settings.domStorageEnabled = true
-                                            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                                            isVerticalScrollBarEnabled = true
-                                            isHorizontalScrollBarEnabled = false
-                                            overScrollMode = WebView.OVER_SCROLL_IF_CONTENT_SCROLLS
-                                            webViewClient = WebViewClient()
-
-                                            // Let WebView consume vertical gestures so long content can scroll inside the box.
-                                            setOnTouchListener { v, event ->
-                                                when (event.actionMasked) {
-                                                    MotionEvent.ACTION_DOWN,
-                                                    MotionEvent.ACTION_MOVE -> v.parent?.requestDisallowInterceptTouchEvent(true)
-                                                    MotionEvent.ACTION_UP -> {
-                                                        v.parent?.requestDisallowInterceptTouchEvent(false)
-                                                        v.performClick()
-                                                    }
-                                                    MotionEvent.ACTION_CANCEL -> v.parent?.requestDisallowInterceptTouchEvent(false)
-                                                }
-                                                false
-                                            }
-
-                                            loadDataWithBaseURL(
-                                                "https://cdn.jsdelivr.net/",
-                                                buildMathJaxShellHtml(),
-                                                "text/html",
-                                                "utf-8",
-                                                null
-                                            )
-                                        }
-                                    },
-                                    update = { webView ->
-                                        val renderedContent = preprocessMathMarkdown(displayContent)
-                                        if (webView.tag != renderedContent) {
-                                            webView.tag = renderedContent
-                                            webView.evaluateJavascript(buildMathJaxRenderScript(renderedContent), null)
-                                        }
-                                    }
-                                )
-                            } else if (state.isStreaming) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("正在流式生成讲解...")
-                                }
-                            } else {
-                                Text("等待开始...", color = Color.Gray)
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-
-                item {
-                    // AI追问输入框
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.White,
-                        shadowElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text("AI追问", fontWeight = FontWeight.Bold)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Bottom
-                            ) {
-                                TextField(
-                                    value = followUpQuestion,
-                                    onValueChange = { followUpQuestion = it },
-                                    placeholder = { Text("输入进一步的问题...") },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 40.dp, max = 100.dp),
-                                    singleLine = false,
-                                    colors = TextFieldDefaults.colors(
-                                        focusedContainerColor = Color(0xFFF5F7FF),
-                                        unfocusedContainerColor = Color(0xFFF5F7FF),
-                                        focusedIndicatorColor = PrimaryBlue,
-                                        unfocusedIndicatorColor = Color.LightGray
-                                    )
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Button(
-                                    onClick = {
-                                        if (followUpQuestion.isNotBlank()) {
-                                            // TODO: 后续集成大模型追问接口
-                                            followUpQuestion = ""
-                                        }
-                                    },
-                                    modifier = Modifier.heightIn(min = 40.dp),
-                                    enabled = followUpQuestion.isNotBlank()
-                                ) {
-                                    Text("发送")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 错误提示和重试按钮
                 if (!isHistoryMode && !state.error.isNullOrBlank()) {
                     item {
-                        val rawError = state.error.orEmpty()
-                        val userMessage = if (
-                            rawError.contains("PaddleOCR", ignoreCase = true) ||
-                            rawError.contains("libNative", ignoreCase = true)
+                        ErrorCard(
+                            error = state.error.orEmpty(),
+                            onRetry = { qaViewModel.analyzeImage(imageUri, onResultAnalyzed) }
+                        )
+                    }
+                }
+            }
+            FollowUpInputBar(
+                value = followUpQuestion,
+                onValueChange = { followUpQuestion = it },
+                onSend = {
+                    val q = followUpQuestion.trim()
+                    if (q.isNotBlank() && !state.isStreaming) {
+                        qaViewModel.sendFollowUp(q)
+                        followUpQuestion = ""
+                    }
+                },
+                isEnabled = !state.isStreaming &&
+                        (state.isCompleted || isHistoryMode || state.answer.isNotBlank())
+            )
+        }
+    }
+
+    // 全屏图片查看器
+    if (showFullImage) {
+        FullScreenImageViewer(
+            imageUri = imageUri,
+            onDismiss = { showFullImage = false }
+        )
+    }
+}
+@Composable
+private fun CompactInfoCard(imageUri: String, ocrText: String, modifier: Modifier = Modifier, onImageClick: () -> Unit) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFFF0F4FF),
+        tonalElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (imageUri.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .width(72.dp)
+                        .height(64.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFFE0E0E0))
+                        .clickable(onClick = onImageClick)
+                ) {
+                    Image(
+                        painter = rememberAsyncImagePainter(imageUri),
+                        contentDescription = "原图",
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text("识别结果", fontWeight = FontWeight.Bold, color = PrimaryBlue, fontSize = 11.sp)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(text = ocrText, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 5, color = Color(0xFF444444))
+            }
+        }
+    }
+}
+@Composable
+private fun MainAnswerCard(content: String, isStreaming: Boolean, isRecognizing: Boolean) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White,
+        shadowElevation = 2.dp
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("解析结果", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                if (isStreaming || isRecognizing) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = PrimaryBlue)
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            when {
+                isRecognizing         -> Text("正在识别题目...", color = Color.Gray, fontSize = 13.sp)
+                content.isNotBlank()  -> {
+                    // 固定高度 WebView（400dp），内容超出可在框内滚动
+                    // 小提示：框较大，内容会自动显示最新部分
+                    MathJaxWebView(
+                        content = content,
+                        modifier = Modifier.fillMaxWidth(),
+                        isFixedHeight = true,
+                        fixedHeightDp = 400
+                    )
+                    if (isStreaming) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "↓ 内容框可滚动，最新内容自动显示",
+                            color = Color(0xFF999999),
+                            fontSize = 10.sp,
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        )
+                    }
+                }
+                isStreaming           -> Text("正在生成解析...", color = Color.Gray, fontSize = 13.sp)
+                else                  -> Text("等待开始...", color = Color(0xFFAAAAAA), fontSize = 13.sp)
+            }
+        }
+    }
+}
+@Composable
+private fun FollowUpExchange(entry: FollowUpEntry) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Surface(
+                shape = RoundedCornerShape(16.dp, 4.dp, 16.dp, 16.dp),
+                color = PrimaryBlue,
+                modifier = Modifier.widthIn(max = 280.dp)
+            ) {
+                Text(
+                    text = entry.question,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+            }
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(4.dp, 16.dp, 16.dp, 16.dp),
+            color = Color.White,
+            shadowElevation = 1.dp
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                when {
+                    entry.answer.isNotBlank() -> {
+                        MathJaxWebView(
+                            content = entry.answer,
+                            modifier = Modifier.fillMaxWidth(),
+                            isFixedHeight = false
+                        )
+                    }
+                    entry.isStreaming -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(vertical = 8.dp)
                         ) {
-                            "OCR引擎初始化失败，请先执行 downloadOcrDeps 并重新安装应用"
-                        } else {
-                            rawError
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(text = userMessage, color = Color.Red)
-                        if (userMessage != rawError) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(text = rawError, color = Color.Gray, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(onClick = { qaViewModel.analyzeImage(imageUri, onResultAnalyzed) }) {
-                            Text("重试")
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = PrimaryBlue)
+                            Text("正在生成回答...", fontSize = 13.sp, color = Color.Gray)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+@Composable
+private fun FollowUpInputBar(value: String, onValueChange: (String) -> Unit, onSend: () -> Unit, isEnabled: Boolean) {
+    Surface(modifier = Modifier.fillMaxWidth(), shadowElevation = 8.dp, color = MaterialTheme.colorScheme.surface) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = value,
+                onValueChange = onValueChange,
+                placeholder = { Text("追问AI...", fontSize = 14.sp, color = Color(0xFFAAAAAA)) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp, max = 120.dp),
+                singleLine = false,
+                maxLines = 4,
+                shape = RoundedCornerShape(24.dp),
+                enabled = isEnabled,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = PrimaryBlue,
+                    unfocusedBorderColor = Color(0xFFDDDDDD),
+                    disabledBorderColor = Color(0xFFEEEEEE)
+                )
+            )
+            FilledIconButton(
+                onClick = onSend,
+                enabled = value.isNotBlank() && isEnabled,
+                modifier = Modifier.size(48.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(containerColor = PrimaryBlue, disabledContainerColor = Color(0xFFCCCCCC))
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "发送", tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+@Composable
+private fun ErrorCard(error: String, onRetry: () -> Unit) {
+    val userMessage = if (error.contains("PaddleOCR", ignoreCase = true) || error.contains("libNative", ignoreCase = true))
+        "OCR引擎初始化失败，请重新安装应用" else error
+    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = Color(0xFFFFEBEE)) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(text = userMessage, color = Color(0xFFB71C1C), fontSize = 13.sp)
+            if (userMessage != error) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(text = error, color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Button(onClick = onRetry) { Text("重试") }
+        }
+    }
+}
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+@Composable
+private fun MathJaxWebView(
+    content: String,
+    modifier: Modifier = Modifier,
+    isFixedHeight: Boolean = false,
+    fixedHeightDp: Int = 400
+) {
+    // 仅在动态高度模式使用 JS Bridge
+    val heightDp = remember { mutableStateOf(200) }
+    val webViewRef = remember { mutableStateOf<WebView?>(null) }
+
+    AndroidView(
+        modifier = if (isFixedHeight) {
+            modifier.height(fixedHeightDp.dp)
+        } else {
+            modifier.height(heightDp.value.dp)
+        },
+        factory = { context ->
+            WebView(context).apply {
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    databaseEnabled = false
+                    saveFormData = false
+                    mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                }
+
+                if (isFixedHeight) {
+                    // 固定高度：内部滚动，无 JS Bridge（消除崩溃风险）
+                    isVerticalScrollBarEnabled = true
+                    isHorizontalScrollBarEnabled = false
+                    overScrollMode = WebView.OVER_SCROLL_IF_CONTENT_SCROLLS
+                } else {
+                    // 动态高度：不内部滚动，使用 JS Bridge
+                    isVerticalScrollBarEnabled = false
+                    isHorizontalScrollBarEnabled = false
+                    overScrollMode = WebView.OVER_SCROLL_NEVER
+                    
+                    // 仅在动态高度模式添加 JS Bridge
+                    @SuppressLint("JavascriptInterface")
+                    val heightCallback = object {
+                        @android.webkit.JavascriptInterface
+                        fun onContentHeight(px: Int) {
+                            try {
+                                val density = context.resources.displayMetrics.density
+                                val dp = (px / density).toInt() + 24
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    if (dp > heightDp.value) heightDp.value = dp
+                                }
+                            } catch (e: Exception) {
+                                // 忽略异常
+                            }
+                        }
+                    }
+                    addJavascriptInterface(heightCallback, "AndroidBridge")
+                }
+
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        if (view == null) return
+                        val pending = view.tag as? String
+                        if (!pending.isNullOrBlank()) {
+                            try {
+                                view.evaluateJavascript(buildMathJaxRenderScript(pending), null)
+                            } catch (e: Exception) {
+                                // 忽略
+                            }
+                        }
+                    }
+                }
+
+                setOnTouchListener { v, event ->
+                    try {
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                            MotionEvent.ACTION_UP -> {
+                                v.parent?.requestDisallowInterceptTouchEvent(false)
+                                v.performClick()
+                            }
+                            MotionEvent.ACTION_CANCEL ->
+                                v.parent?.requestDisallowInterceptTouchEvent(false)
+                        }
+                    } catch (e: Exception) {
+                        // 忽略
+                    }
+                    false
+                }
+
+                loadUrl("file:///android_asset/mathjax_template.html")
+                webViewRef.value = this
+            }
+        },
+        update = { webView ->
+            val processed = preprocessMathMarkdown(content)
+            if (webView.tag != processed) {
+                webView.tag = processed
+                try {
+                    webView.evaluateJavascript(buildMathJaxRenderScript(processed), null)
+                } catch (e: Exception) {
+                    // 忽略
                 }
             }
         }
     )
 }
-
-
-private fun formatSummaryOutput(raw: String): String {
-    val lines = raw
-        .lines()
-        .map { it.trim() }
-        .filter { it.isNotBlank() }
-    if (lines.isEmpty()) return ""
-
-    val answerLine = lines.firstOrNull {
-        it.contains("答案") || it.contains("结果") || it.contains("因此") || it.contains("所以")
-    } ?: lines.first()
-
-    val stepLines = lines.filter {
-        it.matches(Regex("^\\d+[.、].*")) ||
-            it.matches(Regex("^第[0-9一二三四五六七八九十百千万两]+步.*")) ||
-            it.matches(Regex("^步骤[0-9一二三四五六七八九十百千万两]+.*"))
-    }
-
-    val ideaLines = lines.filter { it != answerLine && it !in stepLines }
-    val ideaText = if (ideaLines.isNotEmpty()) {
-        ideaLines.take(2).joinToString("\n")
-    } else {
-        raw.replace("\n", "").take(80)
-    }
-
-    val normalizedSteps = if (stepLines.isNotEmpty()) {
-        stepLines
-    } else {
-        raw
-            .replace("\n", "")
-            .split("。", "；")
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .take(3)
-            .mapIndexed { index, s -> "${index + 1}. $s" }
-    }
-
-    return buildString {
-        appendLine("答案：")
-        appendLine(answerLine)
-        appendLine()
-        appendLine("整体思路：")
-        appendLine(ideaText)
-        appendLine()
-        appendLine("解题步骤：")
-        if (normalizedSteps.isEmpty()) {
-            append("1. 根据题意列出已知条件并建立关系。")
-        } else {
-            append(normalizedSteps.joinToString("\n"))
-        }
-    }.trim()
-}
-
-private fun buildMathJaxShellHtml(): String {
-    return """
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <script>
-                window.MathJax = {
-                    tex: {
-                        inlineMath: [['\\\\(', '\\\\)']],
-                        displayMath: [['\\\\[', '\\\\]']],
-                        processEscapes: true,
-                        tags: 'none'
-                    },
-                    startup: { typeset: false },
-                    options: {
-                        skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre']
-                    }
-                };
-            </script>
-            <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-            <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
-            <style>
-                body {
-                    font-family: sans-serif;
-                    font-size: 14px;
-                    margin: 0;
-                    padding: 0;
-                    line-height: 1.6;
-                    color: #222;
-                    word-break: break-word;
-                }
-                #content { white-space: normal; }
-                p, li, blockquote, h1, h2, h3, h4, h5, h6 { margin: 0 0 12px 0; }
-                ul, ol { padding-left: 20px; margin: 0 0 12px 0; }
-                blockquote { border-left: 4px solid #ddd; padding-left: 12px; color: #555; }
-                hr { border: none; border-top: 1px solid #e0e0e0; margin: 16px 0; }
-                code { background: #f5f5f5; padding: 2px 4px; border-radius: 4px; }
-                .math-block { display: block; margin: 12px 0; overflow-x: auto; }
-                .math-inline { display: inline; }
-                .MathJax { max-width: 100%; overflow-x: auto; }
-            </style>
-        </head>
-        <body>
-            <div id="content"></div>
-            <script>
-                if (window.marked) {
-                    marked.setOptions({ gfm: true, breaks: true });
-                }
-
-                window.renderMathContent = function(raw) {
-                    // ── Step 1: save all LaTeX blocks as opaque placeholders ─────────
-                    var mathStore = [];
-                    var MARK_D   = '\u0002D';   // display math prefix
-                    var MARK_I   = '\u0002I';   // inline math prefix
-                    var MARK_END = '\u0003';    // placeholder suffix
-                    var counter  = 0;
-
-                    var text = raw;
-
-                    // \[...\]  display math (may span multiple lines)
-                    text = text.replace(/\\\[([\s\S]*?)\\\]/g, function(_, inner) {
-                        var id = counter++;
-                        mathStore[id] = { display: true, math: inner };
-                        return MARK_D + id + MARK_END;
-                    });
-
-                    // \(...\)  inline math
-                    text = text.replace(/\\\(([\s\S]*?)\\\)/g, function(_, inner) {
-                        var id = counter++;
-                        mathStore[id] = { display: false, math: inner };
-                        return MARK_I + id + MARK_END;
-                    });
-
-                    // ── Step 2: parse Markdown safely (no LaTeX present) ─────────────
-                    var html = (window.marked && typeof marked.parse === 'function')
-                        ? marked.parse(text)
-                        : text.replace(/\n/g, '<br>');
-
-                    // ── Step 3: restore LaTeX delimiters ─────────────────────────────
-                    html = html.replace(/\u0002D(\d+)\u0003/g, function(_, id) {
-                        return '\\[' + mathStore[parseInt(id)].math + '\\]';
-                    });
-                    html = html.replace(/\u0002I(\d+)\u0003/g, function(_, id) {
-                        return '\\(' + mathStore[parseInt(id)].math + '\\)';
-                    });
-
-                    // Unwrap <p> that contains only a display-math block
-                    html = html.replace(/<p>(\s*\\\[[\s\S]*?\\\]\s*)<\/p>/g, function(_, inner) {
-                        return '<div class="math-block">' + inner + '</div>';
-                    });
-
-                    // ── Step 4: inject HTML and typeset ───────────────────────────────
-                    var node = document.getElementById('content');
-                    node.innerHTML = html;
-
-                    function typesetWhenReady() {
-                        if (window.MathJax && MathJax.typesetPromise) {
-                            MathJax.typesetClear([node]);
-                            MathJax.typesetPromise([node]);
-                        } else {
-                            setTimeout(typesetWhenReady, 50);
-                        }
-                    }
-
-                    typesetWhenReady();
-                };
-            </script>
-        </body>
-        </html>
-    """.trimIndent()
-}
-
-private fun buildMathJaxRenderScript(content: String): String {
-    val rawContentJs = JSONObject.quote(content)
-    return "window.renderMathContent($rawContentJs);"
-}
-
+private fun buildMathJaxRenderScript(content: String): String =
+    "window.renderMathContent(${JSONObject.quote(content)});"
 private fun preprocessMathMarkdown(content: String): String {
-    // ① Normalize line endings
-    var text = content
-        .replace("\r\n", "\n")
-        .replace("\r", "\n")
-
-    // ② $$...$$ (possibly multiline) → \[...\]   (process before $...$ to avoid partial matches)
-    text = Regex("\\$\\$([\\s\\S]*?)\\$\\$").replace(text) { mr ->
+    var text = content.replace("\r\n", "\n").replace("\r", "\n")
+    text = Regex("""\$\$([\s\S]*?)\$\$""").replace(text) { mr ->
         val inner = mr.groupValues[1].trim()
         if (inner.isBlank()) "" else "\\[$inner\\]"
     }
-
-    // ③ $...$ inline math (single line) → \(...\)
-    text = Regex("\\$([^\$\\n]+?)\\$").replace(text) { mr ->
+    text = Regex("""\$([^\$\n]+?)\$""").replace(text) { mr ->
         val inner = mr.groupValues[1].trim()
         if (inner.isBlank()) "" else "\\($inner\\)"
     }
-
-    // ④ Collapse standalone \[ / \] lines into single-line \[...\]
-    //    (The JS regex already handles multiline \[...\], but collapsing here
-    //     avoids edge-cases with blank lines inside the block.)
-    val lines = text.lines()
     val output = mutableListOf<String>()
     var inBlock = false
     val buffer = mutableListOf<String>()
-
-    for (line in lines) {
+    for (line in text.lines()) {
         val trimmed = line.trim()
         when {
-            !inBlock && trimmed == "\\[" -> {
-                inBlock = true
-                buffer.clear()
-            }
+            !inBlock && trimmed == "\\[" -> { inBlock = true; buffer.clear() }
             inBlock && trimmed == "\\]" -> {
                 val formula = buffer.joinToString(" ").trim()
                 if (formula.isNotBlank()) output.add("\\[$formula\\]")
-                buffer.clear()
-                inBlock = false
+                buffer.clear(); inBlock = false
             }
             inBlock -> { if (trimmed.isNotBlank()) buffer.add(trimmed) }
             else -> output.add(line)
         }
     }
-    if (inBlock && buffer.isNotEmpty()) {
-        output.add("\\[${buffer.joinToString(" ")}\\]")
-    }
-
+    if (inBlock && buffer.isNotEmpty()) output.add("\\[${buffer.joinToString(" ")}\\]")
     return output.joinToString("\n")
 }
 
+// ── 全屏图片查看器 ──────────────────────────────────────────────────────
+@Composable
+private fun FullScreenImageViewer(
+    imageUri: String,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.95f))
+                .clickable { onDismiss() },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // 顶部：关闭按钮
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "查看题目",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "关闭",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                
+                // 中部：完整图片（可滚动）
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = rememberAsyncImagePainter(imageUri),
+                        contentDescription = "完整题目图片",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(12.dp)),
+                        contentScale = ContentScale.Fit
+                    )
+                }
+            }
+        }
+    }
+}
 

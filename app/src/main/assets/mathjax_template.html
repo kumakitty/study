@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+
+    <!--
+        MathJax 配置必须在 script 标签加载之前完成。
+        配置 \(...\) 为行内公式，\[...\] 为块级公式。
+    -->
+    <script>
+        window.MathJax = {
+            tex: {
+                inlineMath:  [['\\(', '\\)']],
+                displayMath: [['\\[', '\\]']],
+                processEscapes: true,
+                tags: 'none'
+            },
+            startup: {
+                typeset: false   // 不自动扫描，由 renderMathContent 手动触发
+            },
+            options: {
+                skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre']
+            }
+        };
+    </script>
+
+    <!-- marked.js：Markdown → HTML -->
+    <script src="https://cdn.jsdelivr.net/npm/marked@9/marked.min.js"></script>
+    <!-- MathJax：LaTeX → 渲染公式 -->
+    <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js" id="MathJax-script"></script>
+
+    <style>
+        html, body {
+            margin: 0;
+            padding: 8px;
+            font-family: -apple-system, "PingFang SC", "Hiragino Sans GB",
+                         "Microsoft YaHei", sans-serif;
+            font-size: 15px;
+            line-height: 1.75;
+            color: #1a1a1a;
+            background: #ffffff;
+            word-break: break-word;
+            overflow-wrap: break-word;
+        }
+
+        /* ── 标题 ── */
+        h1 { font-size: 1.4em; color: #1565C0; margin: 16px 0 8px; }
+        h2 { font-size: 1.25em; color: #1565C0; margin: 14px 0 6px; }
+        h3 { font-size: 1.1em;  color: #1565C0; margin: 12px 0 4px; }
+
+        /* ── 段落 ── */
+        p { margin: 6px 0 10px; }
+
+        /* ── 列表 ── */
+        ul, ol { padding-left: 20px; margin: 4px 0 10px; }
+        li { margin-bottom: 4px; }
+
+        /* ── 引用块 ── */
+        blockquote {
+            border-left: 4px solid #1565C0;
+            margin: 10px 0;
+            padding: 4px 12px;
+            color: #555;
+            background: #f0f4ff;
+            border-radius: 0 4px 4px 0;
+        }
+
+        /* ── 代码 ── */
+        code {
+            background: #f5f5f5;
+            padding: 2px 5px;
+            border-radius: 4px;
+            font-family: monospace;
+            font-size: 0.9em;
+        }
+        pre {
+            background: #f5f5f5;
+            padding: 10px;
+            border-radius: 6px;
+            overflow-x: auto;
+        }
+        pre code { background: none; padding: 0; }
+
+        /* ── 分割线 ── */
+        hr { border: none; border-top: 1px solid #ddd; margin: 14px 0; }
+
+        /* ── 公式区域 ── */
+        .math-block {
+            display: block;
+            margin: 12px 0;
+            overflow-x: auto;
+            text-align: center;
+        }
+        mjx-container {
+            max-width: 100%;
+            overflow-x: auto;
+        }
+
+        /* ── 加载提示 ── */
+        #loading {
+            color: #888;
+            font-size: 13px;
+            padding: 20px;
+            text-align: center;
+        }
+
+        /* ── 错误提示 ── */
+        .render-error {
+            color: #c62828;
+            background: #ffebee;
+            padding: 8px 12px;
+            border-radius: 4px;
+            font-size: 13px;
+            margin: 8px 0;
+        }
+    </style>
+</head>
+<body>
+    <div id="loading">正在加载渲染引擎...</div>
+    <div id="content" style="display:none;"></div>
+
+    <script>
+        // ────────────────────────────────────────────────────────────────────
+        //  marked.js 配置
+        // ────────────────────────────────────────────────────────────────────
+        function configureMarked() {
+            if (window.marked) {
+                marked.setOptions({ gfm: true, breaks: true });
+                return true;
+            }
+            return false;
+        }
+
+        // ────────────────────────────────────────────────────────────────────
+        //  核心渲染函数（由 Android 端通过 evaluateJavascript 调用）
+        //  raw: 经过 Kotlin 预处理后的文本，已将 $$ / $ 转换为 \[...\] / \(...\)
+        // ────────────────────────────────────────────────────────────────────
+        window.renderMathContent = function(raw) {
+            try {
+                document.getElementById('loading').style.display = 'none';
+                var contentEl = document.getElementById('content');
+                contentEl.style.display = 'block';
+
+                // ── Step 1: 把所有 LaTeX 块替换为不透明占位符 ───────────────
+                //    目的：防止 Markdown 解析器破坏 LaTeX 内部的 _ * { } 等字符
+                var mathStore = [];
+                var counter   = 0;
+                // 使用不常见的 Unicode 控制字符作为占位符边界
+                var PH_D   = '\u0002D';  // display math 前缀
+                var PH_I   = '\u0002I';  // inline math 前缀
+                var PH_END = '\u0003';   // 结尾
+
+                var text = raw;
+
+                // 块级公式 \[...\]（支持多行）
+                text = text.replace(/\\\[([\s\S]*?)\\\]/g, function(_, inner) {
+                    var id = counter++;
+                    mathStore[id] = { display: true, math: inner };
+                    return '\n' + PH_D + id + PH_END + '\n';
+                });
+
+                // 行内公式 \(...\)
+                text = text.replace(/\\\(([\s\S]*?)\\\)/g, function(_, inner) {
+                    var id = counter++;
+                    mathStore[id] = { display: false, math: inner };
+                    return PH_I + id + PH_END;
+                });
+
+                // ── Step 2: 用 marked.js 把 Markdown 转成 HTML ──────────────
+                var html;
+                if (window.marked && typeof marked.parse === 'function') {
+                    html = marked.parse(text);
+                } else {
+                    // fallback：简单的换行处理
+                    html = '<p>' + text
+                        .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+                        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+                        .replace(/\*(.+?)\*/g, '<em>$1</em>')
+                        .replace(/\n\n/g, '</p><p>')
+                        .replace(/\n/g, '<br>') + '</p>';
+                }
+
+                // ── Step 3: 把占位符还原为 LaTeX 定界符 ─────────────────────
+                html = html.replace(/\u0002D(\d+)\u0003/g, function(_, id) {
+                    var math = mathStore[parseInt(id, 10)].math;
+                    return '<div class="math-block">\\[' + math + '\\]</div>';
+                });
+                html = html.replace(/\u0002I(\d+)\u0003/g, function(_, id) {
+                    var math = mathStore[parseInt(id, 10)].math;
+                    return '\\(' + math + '\\)';
+                });
+
+                // ── Step 4: 把 HTML 注入页面 ─────────────────────────────────
+                contentEl.innerHTML = html;
+
+                // ── Step 5: 触发 MathJax 排版 ────────────────────────────────
+                typesetNode(contentEl);
+
+            } catch(e) {
+                document.getElementById('content').style.display = 'block';
+                document.getElementById('loading').style.display = 'none';
+                document.getElementById('content').innerHTML =
+                    '<div class="render-error">渲染出错：' + e.message + '</div>'
+                    + '<pre style="font-size:12px;color:#555;">' + escapeHtml(raw) + '</pre>';
+            }
+        };
+
+        // ── MathJax 排版，自动等待库加载完成 ────────────────────────────────
+        function typesetNode(node) {
+            if (window.MathJax && MathJax.typesetPromise) {
+                MathJax.typesetClear([node]);
+                MathJax.typesetPromise([node]).then(function() {
+                    // ── 排版完成后，自动滚到底部（展示最新内容）──────────
+                    setTimeout(function() {
+                        var h = document.documentElement.scrollHeight
+                                || document.body.scrollHeight;
+                        window.scrollTo(0, h);
+                    }, 50);
+
+                    // 把真实渲染高度（px）回报给 Android，用于动态撑开 WebView
+                    try {
+                        if (window.AndroidBridge
+                                && typeof window.AndroidBridge.onContentHeight === 'function') {
+                            window.AndroidBridge.onContentHeight(h);
+                        }
+                    } catch(e) {}
+                }).catch(function(err) {
+                    console.warn('MathJax typeset error:', err);
+                });
+            } else {
+                // MathJax 尚未加载完毕，50 ms 后重试（最多等 10 s）
+                if (!window._mjRetry) window._mjRetry = 0;
+                if (window._mjRetry < 200) {
+                    window._mjRetry++;
+                    setTimeout(function() { typesetNode(node); }, 50);
+                }
+            }
+        }
+
+        function escapeHtml(str) {
+            return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+        }
+
+        // 页面加载时尝试配置 marked
+        configureMarked();
+
+        // 如果 Android 在 MathJax/marked 加载前就调用了 renderMathContent，
+        // 先把内容缓存起来，脚本加载完后补充渲染。
+        window._pendingContent = null;
+        var _origRender = window.renderMathContent;
+        window.renderMathContent = function(raw) {
+            window._pendingContent = raw;
+            _origRender(raw);
+        };
+    </script>
+</body>
+</html>
+
+
+
