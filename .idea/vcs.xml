@@ -7,8 +7,6 @@
     <mapping directory="$PROJECT_DIR$/Paddle-Lite/third-party/gflags/doc" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/Paddle-Lite/third-party/glog" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/Paddle-Lite/third-party/googletest" vcs="Git" />
-    <mapping directory="$PROJECT_DIR$/Paddle-Lite/third-party/protobuf-host" vcs="Git" />
-    <mapping directory="$PROJECT_DIR$/Paddle-Lite/third-party/protobuf-host/third_party/benchmark" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/Paddle-Lite/third-party/protobuf-mobile" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/Paddle-Lite/third-party/protobuf-mobile/third_party/benchmark" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/Paddle-Lite/third-party/pybind" vcs="Git" />

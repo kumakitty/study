@@ -11,7 +11,10 @@ interface ConversationDao {
     fun getAllMessages(): Flow<List<ConversationMessage>>
 
     @Insert
-    suspend fun insertMessage(message: ConversationMessage)
+    suspend fun insertMessage(message: ConversationMessage): Long
+
+    @Query("UPDATE conversation_history SET content = :content, timestamp = :timestamp WHERE id = :id")
+    suspend fun updateMessageContent(id: Long, content: String, timestamp: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM conversation_history")
     suspend fun clearHistory()

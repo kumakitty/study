@@ -194,6 +194,9 @@
                 // ── Step 4: 把 HTML 注入页面 ─────────────────────────────────
                 contentEl.innerHTML = html;
 
+                // 先按普通文本高度撑开容器，MathJax 完成后会再更新一次。
+                reportHeight();
+
                 // ── Step 5: 触发 MathJax 排版 ────────────────────────────────
                 typesetNode(contentEl);
 
@@ -206,25 +209,33 @@
             }
         };
 
+        function reportHeight() {
+            var h = document.documentElement.scrollHeight
+                    || document.body.scrollHeight
+                    || 0;
+            try {
+                if (window.AndroidBridge
+                        && typeof window.AndroidBridge.onContentHeight === 'function') {
+                    window.AndroidBridge.onContentHeight(h);
+                }
+            } catch(e) {}
+            return h;
+        }
+
         // ── MathJax 排版，自动等待库加载完成 ────────────────────────────────
         function typesetNode(node) {
             if (window.MathJax && MathJax.typesetPromise) {
                 MathJax.typesetClear([node]);
                 MathJax.typesetPromise([node]).then(function() {
-                    // ── 排版完成后，自动滚到底部（展示最新内容）──────────
-                    setTimeout(function() {
-                        var h = document.documentElement.scrollHeight
-                                || document.body.scrollHeight;
-                        window.scrollTo(0, h);
-                    }, 50);
+                    var h = reportHeight();
 
-                    // 把真实渲染高度（px）回报给 Android，用于动态撑开 WebView
-                    try {
-                        if (window.AndroidBridge
-                                && typeof window.AndroidBridge.onContentHeight === 'function') {
-                            window.AndroidBridge.onContentHeight(h);
-                        }
-                    } catch(e) {}
+                    // 排版完成后轻微延迟滚动到底部，保证最新内容可见。
+                    setTimeout(function() {
+                        var h2 = document.documentElement.scrollHeight
+                                 || document.body.scrollHeight
+                                 || h;
+                        window.scrollTo(0, h2);
+                    }, 50);
                 }).catch(function(err) {
                     console.warn('MathJax typeset error:', err);
                 });
@@ -234,6 +245,9 @@
                 if (window._mjRetry < 200) {
                     window._mjRetry++;
                     setTimeout(function() { typesetNode(node); }, 50);
+                } else {
+                    // MathJax 不可用时也要回传高度，避免 Android 端气泡被压扁。
+                    reportHeight();
                 }
             }
         }

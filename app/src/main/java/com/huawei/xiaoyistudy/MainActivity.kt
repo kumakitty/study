@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -18,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -56,8 +58,10 @@ fun MainScreen() {
     val userViewModel: UserViewModel = viewModel()
     val historyViewModel: HistoryViewModel = viewModel()
 
-    // Show bottom bar only on main tabs
-    val showBottomBar = items.any { it.route == currentDestination?.route }
+    // Hide tab bar while keyboard is visible to avoid stacked bottom insets.
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val showBottomBar = items.any { it.route == currentDestination?.route } && !imeVisible
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
