@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import coil.compose.AsyncImage
+import com.huawei.xiaoyistudy.ocr.AliyunOcrService
+import com.huawei.xiaoyistudy.ocr.OcrWordBox
 import com.huawei.xiaoyistudy.util.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -37,12 +39,15 @@ import kotlin.math.max
 import kotlin.math.min
 
 private const val MAX_GESTURE_ADJUST_PX = 120f
-private const val MAX_STEP_ADJUST_PX = 96f
+private const val MAX_STEP_ADJUST_PX = 180f
 private const val CORNER_HIT_RADIUS_PX = 54f
 private const val EDGE_HIT_SIDE_EXCLUSION_PX = 20f
 private const val EDGE_HIT_VERTICAL_TOLERANCE_PX = 36f
 private const val MIN_SELECTION_WIDTH_PX = 120f
 private const val MIN_SELECTION_HEIGHT_PX = 120f
+private const val OCR_SUGGEST_PADDING_RATIO = 0.10f
+private const val OCR_MAX_SINGLE_BOX_AREA_RATIO = 0.22f
+private const val OCR_MAX_UNION_AREA_RATIO = 0.65f
 
 private enum class DragTarget {
     NONE,
@@ -67,6 +72,102 @@ private fun safeCoerceIn(value: Float, minValue: Float, maxValue: Float): Float 
     return if (maxValue < minValue) minValue else value.coerceIn(minValue, maxValue)
 }
 
+private data class DisplayRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+)
+
+private fun mapImageRectToDisplay(
+    box: OcrWordBox,
+    displayW: Float,
+    displayH: Float,
+    imageW: Int,
+    imageH: Int
+): DisplayRect {
+    val scale = min(displayW / imageW, displayH / imageH)
+    val offsetX = (displayW - imageW * scale) / 2f
+    val offsetY = (displayH - imageH * scale) / 2f
+    return DisplayRect(
+        left = offsetX + box.left * scale,
+        top = offsetY + box.top * scale,
+        right = offsetX + box.right * scale,
+        bottom = offsetY + box.bottom * scale
+    )
+}
+
+private fun percentile(values: List<Int>, ratio: Float): Int {
+    if (values.isEmpty()) return 0
+    val sorted = values.sorted()
+    val idx = ((sorted.lastIndex) * ratio).toInt().coerceIn(0, sorted.lastIndex)
+    return sorted[idx]
+}
+
+/**
+ * Build a robust OCR suggestion box from word blocks.
+ * - Drops huge single outlier boxes (page-level noise)
+ * - Trims edge outliers via quantile bounds
+ * - Adds only slight padding so final frame is a little larger than text
+ */
+private fun buildSuggestedBox(
+    boxes: List<OcrWordBox>,
+    imageW: Int,
+    imageH: Int
+): OcrWordBox? {
+    if (boxes.isEmpty() || imageW <= 0 || imageH <= 0) return null
+
+    val imageArea = imageW.toFloat() * imageH.toFloat()
+    val filtered = boxes.filter { b ->
+        val w = (b.right - b.left).coerceAtLeast(1)
+        val h = (b.bottom - b.top).coerceAtLeast(1)
+        val areaRatio = (w.toFloat() * h.toFloat()) / imageArea
+        w > 2 && h > 2 && areaRatio <= OCR_MAX_SINGLE_BOX_AREA_RATIO
+    }.ifEmpty { boxes }
+
+    val qLeft = percentile(filtered.map { it.left }, 0.05f)
+    val qTop = percentile(filtered.map { it.top }, 0.05f)
+    val qRight = percentile(filtered.map { it.right }, 0.95f)
+    val qBottom = percentile(filtered.map { it.bottom }, 0.95f)
+
+    val unionL = filtered.minOf { it.left }
+    val unionT = filtered.minOf { it.top }
+    val unionR = filtered.maxOf { it.right }
+    val unionB = filtered.maxOf { it.bottom }
+
+    var l = min(qLeft, qRight)
+    var t = min(qTop, qBottom)
+    var r = max(qLeft, qRight)
+    var b = max(qTop, qBottom)
+
+    // If trimmed bounds become too small/unreasonable, fallback to union.
+    if (r - l < 10 || b - t < 10) {
+        l = unionL
+        t = unionT
+        r = unionR
+        b = unionB
+    }
+
+    val unionAreaRatio = ((r - l).toFloat() * (b - t).toFloat()) / imageArea
+    if (unionAreaRatio > OCR_MAX_UNION_AREA_RATIO) {
+        // Safety fallback for pathological OCR output.
+        l = unionL
+        t = unionT
+        r = unionR
+        b = unionB
+    }
+
+    val padX = ((r - l) * OCR_SUGGEST_PADDING_RATIO).toInt().coerceAtLeast(4)
+    val padY = ((b - t) * OCR_SUGGEST_PADDING_RATIO).toInt().coerceAtLeast(4)
+
+    return OcrWordBox(
+        left = (l - padX).coerceAtLeast(0),
+        top = (t - padY).coerceAtLeast(0),
+        right = (r + padX).coerceAtMost(imageW),
+        bottom = (b + padY).coerceAtMost(imageH)
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CropSelectionScreen(
@@ -77,6 +178,7 @@ fun CropSelectionScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val aliyunOcrService = remember { AliyunOcrService() }
 
     // Selection stored as 4 independent edges (null = no selection yet)
     var selLeft   by remember { mutableStateOf<Float?>(null) }
@@ -89,6 +191,9 @@ fun CropSelectionScreen(
     var imgHeight   by remember { mutableIntStateOf(0) }
     var isCropping  by remember { mutableStateOf(false) }
     var defaultSelectionInitialized by remember { mutableStateOf(false) }
+    var ocrWordBoxes by remember { mutableStateOf<List<OcrWordBox>>(emptyList()) }
+    // Gate default-selection init on this flag to avoid race with first composition.
+    var ocrLayoutReady by remember(imageUri) { mutableStateOf(false) }
 
     val hasSelection = selLeft != null && selTop != null && selRight != null && selBottom != null
 
@@ -108,23 +213,57 @@ fun CropSelectionScreen(
         }
     }
 
-    // Seed an initial default rectangle once, slightly narrower than the display width.
-    LaunchedEffect(displaySize, defaultSelectionInitialized) {
+    // Fetch Aliyun OCR layout once and keep prism_wordsInfo boxes for default selection + hint overlay.
+    LaunchedEffect(imageUri) {
+        ocrLayoutReady = false
+        val boxes = withContext(Dispatchers.IO) {
+            runCatching {
+                aliyunOcrService.recognizeUriWithLayout(context, imageUri).wordBoxes
+            }.onFailure {
+                Logger.w("CropSelection", "Aliyun layout OCR unavailable: ${it.message}")
+            }.getOrDefault(emptyList())
+        }
+        ocrWordBoxes = boxes
+        ocrLayoutReady = true
+    }
+
+    // Seed initial rectangle once: prefer prism_wordsInfo union bounds, fallback to centered default.
+    // IMPORTANT: wait until OCR layout fetch attempt completes, otherwise we may initialize too early
+    // with centered fallback and never apply OCR suggestions.
+    LaunchedEffect(
+        displaySize,
+        imgWidth,
+        imgHeight,
+        ocrWordBoxes,
+        ocrLayoutReady,
+        defaultSelectionInitialized
+    ) {
         if (defaultSelectionInitialized) return@LaunchedEffect
+        if (!ocrLayoutReady) return@LaunchedEffect
         val w = displaySize.width.toFloat()
         val h = displaySize.height.toFloat()
         if (w <= 0f || h <= 0f) return@LaunchedEffect
 
-        val marginX = w * 0.08f
-        val rectW = (w - marginX * 2f).coerceAtLeast(MIN_SELECTION_WIDTH_PX)
-        val rectH = (h * 0.38f).coerceAtLeast(MIN_SELECTION_HEIGHT_PX)
-        val left = ((w - rectW) / 2f).coerceAtLeast(0f)
-        val top = ((h - rectH) / 2f).coerceAtLeast(0f)
+        val suggested = buildSuggestedBox(ocrWordBoxes, imgWidth, imgHeight)
 
-        selLeft = left
-        selTop = top
-        selRight = (left + rectW).coerceAtMost(w)
-        selBottom = (top + rectH).coerceAtMost(h)
+        if (suggested != null) {
+            val mapped = mapImageRectToDisplay(suggested, w, h, imgWidth, imgHeight)
+            selLeft = mapped.left.coerceAtLeast(0f)
+            selTop = mapped.top.coerceAtLeast(0f)
+            selRight = mapped.right.coerceAtMost(w)
+            selBottom = mapped.bottom.coerceAtMost(h)
+        } else {
+            val marginX = w * 0.08f
+            val rectW = (w - marginX * 2f).coerceAtLeast(MIN_SELECTION_WIDTH_PX)
+            val rectH = (h * 0.38f).coerceAtLeast(MIN_SELECTION_HEIGHT_PX)
+            val left = ((w - rectW) / 2f).coerceAtLeast(0f)
+            val top = ((h - rectH) / 2f).coerceAtLeast(0f)
+
+            selLeft = left
+            selTop = top
+            selRight = (left + rectW).coerceAtMost(w)
+            selBottom = (top + rectH).coerceAtMost(h)
+        }
         defaultSelectionInitialized = true
     }
 
@@ -153,7 +292,13 @@ fun CropSelectionScreen(
                     .padding(vertical = 10.dp, horizontal = 16.dp)
             ) {
                 Text(
-                    text = "✏️  拖动框内可平移；拖动四角和上下边可微调尺寸",
+                    text = if (!ocrLayoutReady) {
+                        "🔎 正在读取 OCR 文字块位置..."
+                    } else if (ocrWordBoxes.isNotEmpty()) {
+                        "✏️ 已按 OCR 自动圈选，可拖动微调"
+                    } else {
+                        "✏️ 拖动框内可平移；拖动四角和上下边可微调尺寸"
+                    },
                     color = Color.White,
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -332,7 +477,7 @@ fun CropSelectionScreen(
                                                 displaySize.height.toFloat()
                                             )
                                         }
-                                        DragTarget.NONE -> Unit
+                                        else -> Unit
                                     }
                                     change.consume()
                                 }
@@ -347,6 +492,23 @@ fun CropSelectionScreen(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
+
+                // OCR word-block hints from prism_wordsInfo (green boxes).
+                if (ocrWordBoxes.isNotEmpty() && displaySize.width > 0 && displaySize.height > 0 && imgWidth > 0 && imgHeight > 0) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val dW = displaySize.width.toFloat()
+                        val dH = displaySize.height.toFloat()
+                        ocrWordBoxes.forEach { box ->
+                            val dr = mapImageRectToDisplay(box, dW, dH, imgWidth, imgHeight)
+                            drawRect(
+                                color = Color(0x804CAF50),
+                                topLeft = Offset(dr.left, dr.top),
+                                size = Size((dr.right - dr.left).coerceAtLeast(1f), (dr.bottom - dr.top).coerceAtLeast(1f)),
+                                style = Stroke(width = 1.dp.toPx())
+                            )
+                        }
+                    }
+                }
 
                 // Selection overlay (no BlendMode tricks — crash-safe 4-rect dim)
                 if (hasSelection) {
@@ -436,6 +598,27 @@ fun CropSelectionScreen(
                             selTop = null
                             selRight = null
                             selBottom = null
+                        } else if (ocrWordBoxes.isNotEmpty() && imgWidth > 0 && imgHeight > 0) {
+                            val suggested = buildSuggestedBox(ocrWordBoxes, imgWidth, imgHeight)
+                            val mapped = suggested?.let {
+                                mapImageRectToDisplay(it, w, h, imgWidth, imgHeight)
+                            }
+                            if (mapped != null) {
+                                selLeft = mapped.left.coerceAtLeast(0f)
+                                selTop = mapped.top.coerceAtLeast(0f)
+                                selRight = mapped.right.coerceAtMost(w)
+                                selBottom = mapped.bottom.coerceAtMost(h)
+                            } else {
+                                val marginX = w * 0.08f
+                                val rectW = (w - marginX * 2f).coerceAtLeast(MIN_SELECTION_WIDTH_PX)
+                                val rectH = (h * 0.38f).coerceAtLeast(MIN_SELECTION_HEIGHT_PX)
+                                val left = ((w - rectW) / 2f).coerceAtLeast(0f)
+                                val top = ((h - rectH) / 2f).coerceAtLeast(0f)
+                                selLeft = left
+                                selTop = top
+                                selRight = (left + rectW).coerceAtMost(w)
+                                selBottom = (top + rectH).coerceAtMost(h)
+                            }
                         } else {
                             val marginX = w * 0.08f
                             val rectW = (w - marginX * 2f).coerceAtLeast(MIN_SELECTION_WIDTH_PX)
